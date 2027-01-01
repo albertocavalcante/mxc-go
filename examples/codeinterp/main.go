@@ -18,6 +18,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -89,7 +90,7 @@ func newHandler(cfg *config) http.Handler {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "backends": ps.AvailableMethods, "languages": langs})
 	})
 	mux.HandleFunc("POST /v1/run", func(w http.ResponseWriter, r *http.Request) {
-		rq, ok := decode(w, r)
+		rq, ok := decode(w, r, cfg.readTimeout)
 		if !ok {
 			return
 		}
@@ -101,26 +102,43 @@ func newHandler(cfg *config) http.Handler {
 		writeJSON(w, http.StatusOK, res)
 	})
 	mux.HandleFunc("POST /v1/run/stream", func(w http.ResponseWriter, r *http.Request) {
-		rq, ok := decode(w, r)
+		rq, ok := decode(w, r, cfg.readTimeout)
 		if !ok {
 			return
 		}
-		fl, ok := w.(http.Flusher)
-		if !ok {
+		if _, ok := w.(http.Flusher); !ok {
 			http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
+		// A client that stops reading would block the output callback, and with
+		// it execute and its sandbox slot. A write that times out ends the run.
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		rc := http.NewResponseController(w)
 		var mu sync.Mutex // stdout and stderr events arrive concurrently
+		broken := false
 		event := func(name string, v any) {
 			b, _ := json.Marshal(v)
 			mu.Lock()
 			defer mu.Unlock()
-			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, b)
-			fl.Flush()
+			if broken {
+				return
+			}
+			err := rc.SetWriteDeadline(time.Now().Add(cfg.writeTimeout))
+			if err == nil {
+				_, err = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, b)
+			}
+			if err == nil {
+				err = rc.Flush()
+			}
+			if err != nil {
+				broken = true
+				cancel()
+			}
 		}
-		res, err := cfg.execute(r.Context(), rq, func(stream string, b []byte) {
+		res, err := cfg.execute(ctx, rq, func(stream string, b []byte) {
 			event(stream, map[string]string{"data": string(b)})
 		})
 		if err != nil {
@@ -133,15 +151,30 @@ func newHandler(cfg *config) http.Handler {
 	return mux
 }
 
-func decode(w http.ResponseWriter, r *http.Request) (runRequest, bool) {
+// decode reads the whole request body within timeout. Anything left unread would
+// be read later, by the first write of a response that holds a sandbox slot.
+func decode(w http.ResponseWriter, r *http.Request, timeout time.Duration) (runRequest, bool) {
 	var rq runRequest
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&rq); err != nil {
+	rc := http.NewResponseController(w)
+	err := rc.SetReadDeadline(time.Now().Add(timeout))
+	if err == nil {
+		err = dec.Decode(&rq)
+	}
+	if err == nil {
+		if _, next := dec.Token(); !errors.Is(next, io.EOF) {
+			err = errors.New("the body must hold one JSON object")
+		}
+	}
+	if err != nil {
+		// The deadline stays, so the server gives up on the rest of the body.
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return rq, false
 	}
+	// Lifted again, or it would end the request while the code runs.
+	_ = rc.SetReadDeadline(time.Time{})
 	return rq, true
 }
 
