@@ -131,7 +131,18 @@ func simplePhase(ctx context.Context, phase string, id ContainerID, opts []Optio
 // ("provision"|"start"|"stop"|"deprovision") without changing anything, and
 // returns the raw response envelope.
 func Validate(ctx context.Context, phase string, id ContainerID, body any, opts ...Option) (json.RawMessage, error) {
-	js, err := lifecycleEnvelope(phase, id, body, nil)
+	// Extra is not part of the request's JSON encoding, so merge it here as
+	// Provision does.
+	var extra map[string]json.RawMessage
+	switch req := body.(type) {
+	case ProvisionRequest:
+		extra = req.Extra
+	case *ProvisionRequest:
+		if req != nil {
+			extra = req.Extra
+		}
+	}
+	js, err := lifecycleEnvelope(phase, id, body, extra)
 	if err != nil {
 		return nil, err
 	}

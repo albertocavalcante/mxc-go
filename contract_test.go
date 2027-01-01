@@ -2,6 +2,8 @@ package mxc
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"runtime"
 	"strings"
 	"sync"
@@ -115,4 +117,22 @@ func TestContract_LifecycleEnvelopeParses(t *testing.T) {
 	if errPhase == nil {
 		t.Fatal("unknown phase must error")
 	}
+}
+
+// A dry run must send the same document as Provision, Extra included. Invalid
+// JSON in Extra shows whether it reaches the document at all.
+func TestValidateIncludesProvisionExtra(t *testing.T) {
+	req := ProvisionRequest{
+		Containment: "wslc",
+		Extra:       map[string]json.RawMessage{"wslc": json.RawMessage(`{`)},
+	}
+	for name, body := range map[string]any{"value": req, "pointer": &req} {
+		_, err := Validate(context.Background(), "provision", "", body)
+		var syntax *json.MarshalerError
+		if !errors.As(err, &syntax) {
+			t.Errorf("%s: got %v, want an encoding error from the invalid Extra", name, err)
+		}
+	}
+	// A nil request has no Extra to read.
+	_, _ = Validate(context.Background(), "provision", "", (*ProvisionRequest)(nil))
 }
