@@ -64,7 +64,7 @@ func run() int {
 		},
 		Network: &mxc.Network{
 			Egress: &mxc.NetworkEgress{Default: action},
-			// Host loopback stays closed: MXC refuses to open it on most backends.
+			// MXC refuses HostLoopback: Allow with inbound denied on most backends.
 			Ingress: &mxc.NetworkIngress{Default: mxc.Deny, HostLoopback: mxc.Deny},
 		},
 	})
