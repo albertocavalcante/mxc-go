@@ -74,13 +74,16 @@ func resultFrom(r ffi.RunResult) (*Result, error) {
 
 // Run executes the request to completion and captures its output.
 //
-// Captured output is decoded lossily by the native layer: invalid UTF-8 and NUL
-// bytes become U+FFFD. Use [Spawn] and read the pipes for raw bytes. ExitCode is
-// -1 when the workload did not exit normally (timeout, or killed by a signal).
+// Captured output is the raw bytes the workload wrote. ExitCode is -1 when the
+// workload timed out or was killed by a signal, except that Bubblewrap reports a
+// signal as 128 plus its number.
 //
 // A non-zero workload exit code is not an error; inspect Result.ExitCode. If
 // ctx can be canceled, the workload is killed on cancellation and ctx.Err() is
-// returned; otherwise the native one-shot call is used directly.
+// returned.
+//
+// On Windows, a ctx that cannot be canceled uses the native one-shot call, which
+// decodes the output lossily: invalid UTF-8 and NUL bytes become U+FFFD.
 func Run(ctx context.Context, req Request, opts ...Option) (*Result, error) {
 	js, err := req.JSON()
 	if err != nil {
@@ -96,7 +99,9 @@ func RunJSON(ctx context.Context, requestJSON string, opts ...Option) (*Result, 
 		return nil, err
 	}
 	o := apply(opts)
-	if ctx.Done() == nil {
+	// Only Windows keeps the native one-shot call: polling a spawned process
+	// there never checks the request's timeout, which the one-shot call does.
+	if ctx.Done() == nil && runtime.GOOS == "windows" {
 		return resultFrom(ffi.RunJSON(requestJSON, o.experimental))
 	}
 	if err := ctx.Err(); err != nil {

@@ -8,6 +8,9 @@ commit it was tested against.
 
 ## Unreleased
 
+- Changed: outside Windows, `Run` and `RunJSON` return the raw output bytes with
+  any context. Before, a context that could not be canceled gave lossily decoded
+  text.
 - Fixed: `sandbox-run --net allow` in the examples runs the command instead of
   being refused.
 - Fixed: `Validate` includes `ProvisionRequest.Extra`, so a dry run checks the
