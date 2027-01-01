@@ -8,6 +8,8 @@ commit it was tested against.
 
 ## Unreleased
 
+- Fixed: `sandbox-run --net allow` in the examples runs the command instead of
+  being refused.
 - Fixed: `Validate` includes `ProvisionRequest.Extra`, so a dry run checks the
   document `Provision` would send.
 - Fixed: the `codeinterp` example's streamed output no longer breaks a character

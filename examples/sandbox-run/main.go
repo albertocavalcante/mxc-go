@@ -63,8 +63,9 @@ func run() int {
 			ReadonlyPaths: ro, ReadwritePaths: rw, DeniedPaths: deny,
 		},
 		Network: &mxc.Network{
-			Egress:  &mxc.NetworkEgress{Default: action},
-			Ingress: &mxc.NetworkIngress{Default: mxc.Deny, HostLoopback: action},
+			Egress: &mxc.NetworkEgress{Default: action},
+			// MXC refuses HostLoopback: Allow with inbound denied on most backends.
+			Ingress: &mxc.NetworkIngress{Default: mxc.Deny, HostLoopback: mxc.Deny},
 		},
 	})
 	if err != nil {

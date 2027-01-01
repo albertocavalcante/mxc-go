@@ -34,6 +34,9 @@ ok "sandbox-run propagates exit codes and timeouts"
 [ "$(echo piped | "$bin/sandbox-run" -- cat)" = "piped" ] || fail "stdin passthrough"
 ok "sandbox-run passes stdin through"
 
+[ "$("$bin/sandbox-run" --net allow -- sh -c 'echo ok')" = "ok" ] || fail "--net allow did not run the command"
+ok "sandbox-run runs with --net allow"
+
 # --- codeinterp --------------------------------------------------------------
 "$bin/codeinterp" -addr 127.0.0.1:18099 -work "$work/ci" >"$work/ci.log" 2>&1 &
 srv_pid=$!

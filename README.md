@@ -112,6 +112,11 @@ code-interpreter HTTP service (`codeinterp`) with a hostile-snippet test suite
 that attacks the sandbox (secret reads, symlink escapes, network exfiltration,
 fork storms, output floods) and checks every attack fails.
 
+`sandbox-run --net allow` opens outbound network and refuses inbound
+connections. Do not rely on it to keep a command away from services on the host:
+use `--net deny` for untrusted code, and hide sensitive paths with `--deny`. On
+Linux it also needs `slirp4netns`, `iptables` and util-linux.
+
 ## Platform support
 
 | Platform | Backend | Status |
