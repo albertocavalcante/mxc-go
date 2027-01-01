@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -101,5 +103,41 @@ func TestStreamChunksKeepCharactersWhole(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A client that stays connected but stops reading must not keep its slot.
+func TestStreamReleasesSlotOfStalledClient(t *testing.T) {
+	h := newHarness(t, func(c *config) {
+		c.maxConcurrent, c.slots = 1, make(chan struct{}, 1)
+		c.outputLimit = 64 << 20 // more than the socket buffers hold
+		c.writeTimeout = 500 * time.Millisecond
+	})
+	conn, err := net.Dial("tcp", strings.TrimPrefix(h.srv.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Closed before the server's cleanup, which waits for the handler.
+	t.Cleanup(func() { _ = conn.Close() })
+	_ = conn.(*net.TCPConn).SetReadBuffer(4 << 10)
+	body, _ := json.Marshal(runRequest{Language: "sh", Code: "head -c 32000000 /dev/zero | tr '\\0' x"})
+	if _, err := fmt.Fprintf(conn, "POST /v1/run/stream HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n%s", len(body), body); err != nil {
+		t.Fatal(err)
+	}
+	// The status line shows the run has started, so it holds the slot.
+	if _, err := bufio.NewReader(conn).ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(8 * time.Second)
+	for {
+		code, _ := h.run("sh", "true")
+		if code == http.StatusOK {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("slot still held: status %d", code)
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }

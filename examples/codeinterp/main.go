@@ -105,22 +105,37 @@ func newHandler(cfg *config) http.Handler {
 		if !ok {
 			return
 		}
-		fl, ok := w.(http.Flusher)
-		if !ok {
+		if _, ok := w.(http.Flusher); !ok {
 			http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
+		// A client that stops reading would block the output callback, and with
+		// it execute and its sandbox slot. A write that times out ends the run.
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		rc := http.NewResponseController(w)
 		var mu sync.Mutex // stdout and stderr events arrive concurrently
+		broken := false
 		event := func(name string, v any) {
 			b, _ := json.Marshal(v)
 			mu.Lock()
 			defer mu.Unlock()
-			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, b)
-			fl.Flush()
+			if broken {
+				return
+			}
+			_ = rc.SetWriteDeadline(time.Now().Add(cfg.writeTimeout))
+			_, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, b)
+			if err == nil {
+				err = rc.Flush()
+			}
+			if err != nil {
+				broken = true
+				cancel()
+			}
 		}
-		res, err := cfg.execute(r.Context(), rq, func(stream string, b []byte) {
+		res, err := cfg.execute(ctx, rq, func(stream string, b []byte) {
 			event(stream, map[string]string{"data": string(b)})
 		})
 		if err != nil {
