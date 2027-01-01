@@ -8,6 +8,12 @@ commit it was tested against.
 
 ## Unreleased
 
+- Changed: outside Windows, `Run` and `RunJSON` return the raw output bytes with
+  any context. Before, a context that could not be canceled gave lossily decoded
+  text. Processes the workload left behind are given 500 ms to close its output.
+- Fixed: waiting on a spawned process now runs the native wait once it has
+  exited, so backend failures are reported instead of passing for the
+  workload's exit, and teardown warnings are not lost.
 - Fixed: `sandbox-run --net allow` in the examples runs the command instead of
   being refused.
 - Fixed: `Validate` includes `ProvisionRequest.Extra`, so a dry run checks the

@@ -136,3 +136,22 @@ func TestValidateIncludesProvisionExtra(t *testing.T) {
 	// A nil request has no Extra to read.
 	_, _ = Validate(context.Background(), "provision", "", (*ProvisionRequest)(nil))
 }
+
+// The context must not change what a run returns.
+func TestRunReturnsRawBytesWithAnyContext(t *testing.T) {
+	needSandbox(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("an uncancelable run on Windows uses the native one-shot call, which decodes the output")
+	}
+	cancelable, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	for name, ctx := range map[string]context.Context{"background": context.Background(), "cancelable": cancelable} {
+		res, err := Run(ctx, sh(`printf 'a\377b\000c'; printf '\376' >&2`))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if string(res.Stdout) != "a\xffb\x00c" || string(res.Stderr) != "\xfe" {
+			t.Errorf("%s: stdout=%q stderr=%q, want the raw bytes", name, res.Stdout, res.Stderr)
+		}
+	}
+}
