@@ -8,6 +8,8 @@ commit it was tested against.
 
 ## Unreleased
 
+- Fixed: `Validate` includes `ProvisionRequest.Extra`, so a dry run checks the
+  document `Provision` would send.
 - Fixed: the `codeinterp` example's streamed output no longer breaks a character
   that is split between two reads.
 - Fixed: a negative `Workload.Timeout` is an error instead of meaning no limit.
