@@ -163,9 +163,10 @@ func SpawnExec(ctx context.Context, id ContainerID, req ExecRequest, opts ...Opt
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	limit := startLimit(js)
 	sb, st, d := ffi.ExecStateAware(js, apply(opts).experimental)
 	if sb == nil {
 		return nil, newError(st, d)
 	}
-	return newProcess(ctx, sb, requestTimeout(js)), nil
+	return newProcess(ctx, sb, limit), nil
 }
