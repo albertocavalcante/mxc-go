@@ -9,7 +9,7 @@ commit it was tested against.
 ## Unreleased
 
 - Fixed: in the `codeinterp` example, a streaming client that stops reading no
-  longer holds a sandbox slot.
+  longer holds a sandbox slot, and neither does a request body that never ends.
 - Fixed: `sandbox-run --net allow` in the examples runs the command instead of
   being refused.
 - Fixed: `Validate` includes `ProvisionRequest.Extra`, so a dry run checks the

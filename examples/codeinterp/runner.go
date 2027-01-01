@@ -39,6 +39,7 @@ type config struct {
 	maxConcurrent int
 	slots         chan struct{}
 	writeTimeout  time.Duration // for one streamed event
+	readTimeout   time.Duration // for the request body
 }
 
 func newConfig(workRoot string, denyPaths []string) (*config, error) {
@@ -54,6 +55,7 @@ func newConfig(workRoot string, denyPaths []string) (*config, error) {
 		maxOpenFiles:  128,
 		maxConcurrent: 4,
 		writeTimeout:  10 * time.Second,
+		readTimeout:   10 * time.Second,
 	}
 	c.slots = make(chan struct{}, c.maxConcurrent)
 	if err := os.MkdirAll(workRoot, 0o700); err != nil {

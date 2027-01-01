@@ -111,7 +111,7 @@ func TestStreamReleasesSlotOfStalledClient(t *testing.T) {
 	h := newHarness(t, func(c *config) {
 		c.maxConcurrent, c.slots = 1, make(chan struct{}, 1)
 		c.outputLimit = 64 << 20 // more than the socket buffers hold
-		c.writeTimeout = 500 * time.Millisecond
+		c.writeTimeout = 2 * time.Second
 	})
 	conn, err := net.Dial("tcp", strings.TrimPrefix(h.srv.URL, "http://"))
 	if err != nil {
@@ -128,6 +128,9 @@ func TestStreamReleasesSlotOfStalledClient(t *testing.T) {
 	if _, err := bufio.NewReader(conn).ReadString('\n'); err != nil {
 		t.Fatal(err)
 	}
+	if code, _ := h.run("sh", "true"); code != http.StatusTooManyRequests {
+		t.Fatalf("the stalled run does not hold the slot: status %d", code)
+	}
 
 	deadline := time.Now().Add(8 * time.Second)
 	for {
@@ -139,5 +142,32 @@ func TestStreamReleasesSlotOfStalledClient(t *testing.T) {
 			t.Fatalf("slot still held: status %d", code)
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// A body that never ends would block the first write, which reads the rest of
+// it, and no write deadline covers that. It must be rejected before it takes a
+// slot.
+func TestStreamRejectsUnfinishedBody(t *testing.T) {
+	h := newHarness(t, func(c *config) {
+		c.maxConcurrent, c.slots = 1, make(chan struct{}, 1)
+		c.readTimeout = 500 * time.Millisecond
+	})
+	conn, err := net.Dial("tcp", strings.TrimPrefix(h.srv.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	body, _ := json.Marshal(runRequest{Language: "sh", Code: "echo hi"})
+	if _, err := fmt.Fprintf(conn, "POST /v1/run/stream HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n%s", len(body)+1, body); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(8 * time.Second))
+	status, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil || !strings.Contains(status, "400") {
+		t.Fatalf("status %q, %v; want 400", status, err)
+	}
+	if code, _ := h.run("sh", "true"); code != http.StatusOK {
+		t.Fatalf("slot held: status %d", code)
 	}
 }
