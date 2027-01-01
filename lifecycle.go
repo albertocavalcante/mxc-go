@@ -167,5 +167,5 @@ func SpawnExec(ctx context.Context, id ContainerID, req ExecRequest, opts ...Opt
 	if sb == nil {
 		return nil, newError(st, d)
 	}
-	return newProcess(ctx, sb), nil
+	return newProcess(ctx, sb, requestTimeout(js)), nil
 }
