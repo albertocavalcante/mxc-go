@@ -72,3 +72,44 @@ func TestWaitKeepsResultOfFinishedProcess(t *testing.T) {
 		t.Fatalf("Wait = %+v, %v; want exit 3", res, err)
 	}
 }
+
+// The answer does not depend on which context the later Wait is given.
+func TestWaitRemembersCancellation(t *testing.T) {
+	needSandbox(t)
+	t.Run("spawn context", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		p := mustSpawn(t, ctx, "sleep 10")
+		defer func() { _ = p.Close() }()
+		cancel()
+		time.Sleep(300 * time.Millisecond)
+		res, err := p.Wait(context.Background())
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Wait = %+v, %v; want Canceled", res, err)
+		}
+	})
+	t.Run("earlier wait", func(t *testing.T) {
+		p := mustSpawn(t, context.Background(), "sleep 10")
+		defer func() { _ = p.Close() }()
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+		_, _ = p.Wait(ctx)
+		res, err := p.Wait(context.Background())
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("second Wait = %+v, %v; want DeadlineExceeded", res, err)
+		}
+	})
+	t.Run("failed poll", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		p := mustSpawn(t, ctx, "sleep 10")
+		defer func() { _ = p.Close() }()
+		cancel()
+		time.Sleep(300 * time.Millisecond)
+		failNative(p, 0)
+		res, err := p.Wait(context.Background())
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Wait = %+v, %v; want Canceled", res, err)
+		}
+	})
+}

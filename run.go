@@ -214,8 +214,8 @@ type procState struct {
 	closed bool
 	stop   chan struct{} // closed by Close; releases the context watcher
 	limit  timeLimit
-	// canceled is set when the watcher kills a running process for its ctx.
-	canceled bool
+	// killedBy is the context error that had a running process killed.
+	killedBy error
 	// recovered is set once a failed wait has had its one recovery attempt.
 	recovered bool
 
@@ -281,7 +281,7 @@ func (p *procState) watch(ctx context.Context, limit timeLimit) {
 	for {
 		select {
 		case <-ctx.Done():
-			p.cancel()
+			p.cancel(ctx.Err())
 			return
 		case <-p.stop:
 			return
@@ -467,25 +467,25 @@ func (p *procState) tearDownLocked() bool {
 	}
 }
 
-// cancel kills the process on behalf of its context.
-func (p *procState) cancel() {
+// cancel kills the process on behalf of a context that ended with cause.
+func (p *procState) cancel(cause error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
 		return
 	}
-	// A root that has already exited keeps its result. The tree is killed
+	// A root that has already exited was not killed by this. The kill is sent
 	// either way: processes it left behind may still hold the pipes.
-	if _, done, _ := p.tryWaitLocked(); !done {
-		p.canceled = true
+	if _, done, _ := p.tryWaitLocked(); !done && p.killedBy == nil {
+		p.killedBy = cause
 	}
 	_ = p.killLocked()
 }
 
-func (p *procState) wasCanceled() bool {
+func (p *procState) cancelCause() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.canceled
+	return p.killedBy
 }
 
 // tryWait polls once. done reports whether the process has exited.
@@ -535,21 +535,19 @@ func (p *procState) wait(ctx context.Context) (*Result, error) {
 	delay := time.Millisecond
 	for {
 		res, done, err := p.tryWait()
-		if err != nil {
-			return nil, err
-		}
-		if done {
-			// The watcher may have killed it before this call saw ctx end.
-			if cerr := ctx.Err(); cerr != nil && p.wasCanceled() {
-				return nil, cerr
+		if err != nil || done {
+			// As with os/exec, a process that a context killed reports that
+			// context's error, whoever asks.
+			if cause := p.cancelCause(); cause != nil {
+				return nil, cause
 			}
-			return res, nil
+			return res, err
 		}
 		t := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			t.Stop()
-			_ = p.kill()
+			p.cancel(ctx.Err())
 			// Reap so the handle can be freed cleanly.
 			for range 500 {
 				if _, d, _ := p.tryWait(); d {
