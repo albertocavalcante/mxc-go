@@ -142,7 +142,15 @@ func execJSON(id ContainerID, req ExecRequest) (string, error) {
 	return lifecycleEnvelope("exec", id, req, nil)
 }
 
-// Exec runs a process in a container to completion, capturing its output.
+// The native exec calls, replaced in tests: they only work on Windows.
+var (
+	execRun   = ffi.RunStateAwareExecJSON
+	execSpawn = ffi.ExecStateAware
+)
+
+// Exec runs a process in a container to completion, capturing its output. If
+// ctx can be canceled, the process is killed on cancellation and ctx.Err() is
+// returned.
 func Exec(ctx context.Context, id ContainerID, req ExecRequest, opts ...Option) (*Result, error) {
 	js, err := execJSON(id, req)
 	if err != nil {
@@ -151,7 +159,16 @@ func Exec(ctx context.Context, id ContainerID, req ExecRequest, opts ...Option) 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return resultFrom(ffi.RunStateAwareExecJSON(js, apply(opts).experimental))
+	o := apply(opts)
+	if ctx.Done() == nil {
+		return resultFrom(execRun(js, o.experimental))
+	}
+	p, err := spawnExec(ctx, js, o)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = p.Close() }()
+	return p.Output(ctx)
 }
 
 // SpawnExec runs a process in a container with live piped stdio.
@@ -163,8 +180,12 @@ func SpawnExec(ctx context.Context, id ContainerID, req ExecRequest, opts ...Opt
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	return spawnExec(ctx, js, apply(opts))
+}
+
+func spawnExec(ctx context.Context, js string, o options) (*Process, error) {
 	limit := startLimit(js)
-	sb, st, d := ffi.ExecStateAware(js, apply(opts).experimental)
+	sb, st, d := execSpawn(js, o.experimental)
 	if sb == nil {
 		return nil, newError(st, d)
 	}

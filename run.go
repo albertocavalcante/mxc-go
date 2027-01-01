@@ -214,6 +214,8 @@ type procState struct {
 	closed bool
 	stop   chan struct{} // closed by Close; releases the context watcher
 	limit  timeLimit
+	// canceled is set when the watcher kills a running process for its ctx.
+	canceled bool
 	// recovered is set once a failed wait has had its one recovery attempt.
 	recovered bool
 
@@ -279,7 +281,7 @@ func (p *procState) watch(ctx context.Context, limit timeLimit) {
 	for {
 		select {
 		case <-ctx.Done():
-			_ = p.kill()
+			p.cancel()
 			return
 		case <-p.stop:
 			return
@@ -465,10 +467,35 @@ func (p *procState) tearDownLocked() bool {
 	}
 }
 
+// cancel kills the process on behalf of its context.
+func (p *procState) cancel() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return
+	}
+	// A root that has already exited keeps its result. The tree is killed
+	// either way: processes it left behind may still hold the pipes.
+	if _, done, _ := p.tryWaitLocked(); !done {
+		p.canceled = true
+	}
+	_ = p.killLocked()
+}
+
+func (p *procState) wasCanceled() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.canceled
+}
+
 // tryWait polls once. done reports whether the process has exited.
 func (p *procState) tryWait() (res *Result, done bool, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.tryWaitLocked()
+}
+
+func (p *procState) tryWaitLocked() (res *Result, done bool, err error) {
 	if p.done != nil {
 		cp := *p.done
 		return &cp, true, nil
@@ -512,6 +539,10 @@ func (p *procState) wait(ctx context.Context) (*Result, error) {
 			return nil, err
 		}
 		if done {
+			// The watcher may have killed it before this call saw ctx end.
+			if cerr := ctx.Err(); cerr != nil && p.wasCanceled() {
+				return nil, cerr
+			}
 			return res, nil
 		}
 		t := time.NewTimer(delay)
