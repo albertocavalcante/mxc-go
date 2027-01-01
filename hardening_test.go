@@ -236,12 +236,40 @@ func TestHardening_StreamsPreserveRawBytes(t *testing.T) {
 	}
 }
 
+// Close must end the context watcher even while the context stays open: a
+// long-running service passes the same context to every run.
 func TestHardening_GoroutineLeak(t *testing.T) {
 	needSandbox(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	before := runtime.NumGoroutine()
 	for range 20 {
-		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
-		_, _ = Run(ctx, sh("sleep 5"))
-		cancel()
+		if _, err := Run(ctx, sh("true")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitGoroutines(t, before)
+
+	// A canceled run leaves nothing behind either.
+	for range 20 {
+		short, stop := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		_, _ = Run(short, sh("sleep 5"))
+		stop()
+	}
+	waitGoroutines(t, before)
+}
+
+// waitGoroutines fails unless the goroutine count falls back to about base.
+func waitGoroutines(t *testing.T, base int) {
+	t.Helper()
+	const slack = 3
+	deadline := time.Now().Add(5 * time.Second)
+	for runtime.NumGoroutine() > base+slack {
+		if time.Now().After(deadline) {
+			t.Fatalf("goroutine leak: %d before, %d after", base, runtime.NumGoroutine())
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 
