@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // stdout and stderr arrive on separate goroutines; both write to one response.
@@ -67,5 +68,38 @@ func TestExecuteCancelWaitsForOutputCallbacks(t *testing.T) {
 	}
 	if n := running.Load(); n != 0 {
 		t.Fatalf("execute returned with %d output callback(s) still running", n)
+	}
+}
+
+// A read can end inside a character; each chunk becomes a JSON string of its
+// own, so it must hold whole characters.
+func TestStreamChunksKeepCharactersWhole(t *testing.T) {
+	h := newHarness(t, nil)
+	for _, tc := range []struct{ name, code, want string }{
+		{"split between writes", `printf '\303'; sleep 0.3; printf '\251'`, "é"},
+		{"four bytes", `printf '\360\237'; sleep 0.3; printf '\230\200'`, "😀"},
+		{"unfinished at the end", `printf 'a\303'`, "a\xc3"},
+		{"invalid bytes pass through", `printf '\251a\377'`, "\xa9a\xff"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var chunks []string
+			_, err := h.cfg.execute(context.Background(), runRequest{Language: "sh", Code: tc.code}, func(_ string, b []byte) {
+				chunks = append(chunks, string(b))
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Join(chunks, ""); got != tc.want {
+				t.Fatalf("streamed %q, want %q", got, tc.want)
+			}
+			if !utf8.ValidString(tc.want) {
+				return
+			}
+			for _, c := range chunks {
+				if !utf8.ValidString(c) {
+					t.Fatalf("chunk %q ends or starts inside a character: %q", c, chunks)
+				}
+			}
+		})
 	}
 }
