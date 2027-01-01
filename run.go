@@ -159,7 +159,20 @@ func spawnJSON(ctx context.Context, js string, o options) (*Process, error) {
 // Process is a live sandboxed process. Methods are safe for concurrent use,
 // except that the three streams must each be driven from one goroutine at a
 // time (stdout, stderr and stdin may be used concurrently with each other).
+//
+// A Process that is dropped without Close is reclaimed, and its process tree
+// killed, once neither it nor any of its streams is referenced.
 type Process struct {
+	s *procState
+	g *guard
+
+	stdin          *guardedWriter
+	stdout, stderr *guardedReader
+}
+
+// procState is everything the package's own goroutines use. They must never
+// reference Process or guard, or an abandoned process could not be collected.
+type procState struct {
 	mu     sync.Mutex // serializes every call on the native handle
 	sb     *ffi.Sandbox
 	done   *Result // set once the exit has been observed
@@ -171,34 +184,85 @@ type Process struct {
 	stderr *readPipe
 }
 
+// guard carries the finalizer. Process and the streams handed to the caller
+// point to it and nothing points back, so it becomes unreachable only when the
+// caller holds none of them. It cannot be the Process itself: a finalizer on a
+// cycle (Process to stream and back) is not guaranteed to run.
+type guard struct{ s *procState }
+
 func newProcess(ctx context.Context, sb *ffi.Sandbox) *Process {
-	p := &Process{sb: sb, stop: make(chan struct{})}
+	s := &procState{sb: sb, stop: make(chan struct{})}
+	g := &guard{s}
+	p := &Process{s: s, g: g}
 	if w := sb.TakeStdin(); w != nil {
-		p.stdin = &stdinPipe{w: w}
+		s.stdin = &stdinPipe{w: w}
+		p.stdin = &guardedWriter{g, s.stdin}
 	}
 	if r := sb.TakeStdout(); r != nil {
-		p.stdout = &readPipe{r: r, c: sb.StdoutCloser()}
+		s.stdout = &readPipe{r: r, c: sb.StdoutCloser()}
+		p.stdout = &guardedReader{g, s.stdout}
 	}
 	if r := sb.TakeStderr(); r != nil {
-		p.stderr = &readPipe{r: r, c: sb.StderrCloser()}
+		s.stderr = &readPipe{r: r, c: sb.StderrCloser()}
+		p.stderr = &guardedReader{g, s.stderr}
 	}
 	// Safety net for callers that forget Close; Close remains the contract.
-	runtime.SetFinalizer(p, func(p *Process) { _ = p.Close() })
+	// Close can block, so keep it off the shared finalizer goroutine.
+	runtime.SetFinalizer(g, func(g *guard) {
+		go func() { _ = g.s.close() }()
+	})
 	// Like exec.CommandContext: canceling ctx kills the process.
 	if ctx.Done() != nil {
 		go func() {
 			select {
 			case <-ctx.Done():
-				_ = p.Kill()
-			case <-p.stop:
+				_ = s.kill()
+			case <-s.stop:
 			}
 		}()
 	}
 	return p
 }
 
+// guardedReader and guardedWriter keep the guard reachable for as long as the
+// caller can use a stream, including while a call on it is in flight.
+type guardedReader struct {
+	g    *guard
+	pipe *readPipe
+}
+
+func (r *guardedReader) Read(b []byte) (int, error) {
+	defer runtime.KeepAlive(r.g)
+	return r.pipe.Read(b)
+}
+
+func (r *guardedReader) Close() error {
+	defer runtime.KeepAlive(r.g)
+	return r.pipe.Close()
+}
+
+type guardedWriter struct {
+	g    *guard
+	pipe *stdinPipe
+}
+
+func (w *guardedWriter) Write(b []byte) (int, error) {
+	defer runtime.KeepAlive(w.g)
+	return w.pipe.Write(b)
+}
+
+func (w *guardedWriter) Close() error {
+	defer runtime.KeepAlive(w.g)
+	return w.pipe.Close()
+}
+
 // ID returns the native process id.
 func (p *Process) ID() uint32 {
+	defer runtime.KeepAlive(p.g)
+	return p.s.id()
+}
+
+func (p *procState) id() uint32 {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
@@ -233,6 +297,11 @@ func (p *Process) Stderr() io.ReadCloser {
 
 // Warnings returns security warnings raised at launch.
 func (p *Process) Warnings() []string {
+	defer runtime.KeepAlive(p.g)
+	return p.s.warnings()
+}
+
+func (p *procState) warnings() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
@@ -247,6 +316,11 @@ func (p *Process) Warnings() []string {
 
 // Resize changes the terminal size of a PTY process.
 func (p *Process) Resize(rows, cols uint16) error {
+	defer runtime.KeepAlive(p.g)
+	return p.s.resize(rows, cols)
+}
+
+func (p *procState) resize(rows, cols uint16) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
@@ -260,6 +334,11 @@ func (p *Process) Resize(rows, cols uint16) error {
 
 // Kill terminates the process tree.
 func (p *Process) Kill() error {
+	defer runtime.KeepAlive(p.g)
+	return p.s.kill()
+}
+
+func (p *procState) kill() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
@@ -274,7 +353,7 @@ func (p *Process) Kill() error {
 var errClosed = errors.New("mxc: process is closed")
 
 // tryWait polls once. done reports whether the process has exited.
-func (p *Process) tryWait() (res *Result, done bool, err error) {
+func (p *procState) tryWait() (res *Result, done bool, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.done != nil {
@@ -302,6 +381,11 @@ func (p *Process) tryWait() (res *Result, done bool, err error) {
 // the same call, never by blocking one thread while another kills. On
 // cancellation the process is killed and ctx.Err() is returned.
 func (p *Process) Wait(ctx context.Context) (*Result, error) {
+	defer runtime.KeepAlive(p.g)
+	return p.s.wait(ctx)
+}
+
+func (p *procState) wait(ctx context.Context) (*Result, error) {
 	delay := time.Millisecond
 	for {
 		res, done, err := p.tryWait()
@@ -315,7 +399,7 @@ func (p *Process) Wait(ctx context.Context) (*Result, error) {
 		select {
 		case <-ctx.Done():
 			t.Stop()
-			_ = p.Kill()
+			_ = p.kill()
 			// Reap so the handle can be freed cleanly.
 			for range 500 {
 				if _, d, _ := p.tryWait(); d {
@@ -335,6 +419,11 @@ func (p *Process) Wait(ctx context.Context) (*Result, error) {
 // Output drains stdout and stderr concurrently, waits for exit, and returns
 // everything captured. It must not be combined with manual reads of the streams.
 func (p *Process) Output(ctx context.Context) (*Result, error) {
+	defer runtime.KeepAlive(p.g)
+	return p.s.output(ctx)
+}
+
+func (p *procState) output(ctx context.Context) (*Result, error) {
 	// Nothing is supplied on stdin here; close it so children such as `cat`
 	// see EOF instead of waiting forever.
 	if p.stdin != nil {
@@ -359,7 +448,7 @@ func (p *Process) Output(ctx context.Context) (*Result, error) {
 	go drain(so, &out)
 	go drain(se, &errb)
 
-	res, err := p.Wait(ctx)
+	res, err := p.wait(ctx)
 	if err != nil {
 		// Unblock the readers before returning.
 		p.closeStreams()
@@ -382,7 +471,7 @@ func (p *Process) Output(ctx context.Context) (*Result, error) {
 	}
 	full := *res
 	full.Stdout, full.Stderr = out.bytes(), errb.bytes()
-	full.Warnings = p.Warnings()
+	full.Warnings = p.warnings()
 	p.mu.Lock()
 	if !p.closed {
 		if md := p.sb.MetadataJSON(); md != "" {
@@ -417,7 +506,7 @@ func (l *lockedBuf) bytes() []byte {
 // the child has exited (a surviving grandchild may keep the pipes open).
 const drainGrace = 500 * time.Millisecond
 
-func (p *Process) closeStreams() {
+func (p *procState) closeStreams() {
 	if p.stdin != nil {
 		_ = p.stdin.Close()
 	}
@@ -432,6 +521,11 @@ func (p *Process) closeStreams() {
 // Close releases the process. If it is still running its tree is killed.
 // Safe to call more than once.
 func (p *Process) Close() error {
+	defer runtime.KeepAlive(p.g)
+	return p.s.close()
+}
+
+func (p *procState) close() error {
 	// Kill first: this unblocks any in-flight stream Read/Write (including
 	// readers with no native closer) so closeStreams cannot hang behind them.
 	p.mu.Lock()
