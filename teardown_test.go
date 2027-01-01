@@ -61,3 +61,21 @@ func TestWaitFailureBeforeDeadlineIsReported(t *testing.T) {
 	failNative(p, 0)
 	wantBackendError(t, p)
 }
+
+// Polling sees only the exit. The native wait also reports what happened around
+// it, such as a lost network provider, which would otherwise pass for the
+// workload's own result.
+func TestWaitReportsNativeFailureAfterExit(t *testing.T) {
+	needSandbox(t)
+	p := mustSpawn(t, context.Background(), "true")
+	defer func() { _ = p.Close() }()
+	p.s.mu.Lock()
+	finish := p.s.nativeFinish
+	p.s.nativeFinish = func() int {
+		_ = finish()
+		return int(CodeBackendError)
+	}
+	p.s.mu.Unlock()
+	wantBackendError(t, p)
+	wantBackendError(t, p) // and it stays the answer
+}

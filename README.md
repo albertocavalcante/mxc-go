@@ -96,7 +96,8 @@ slice sends an explicitly empty environment.
 
 - `Run` returns the raw bytes the workload wrote. On Windows, with a context
   that cannot be canceled, the native layer decodes them (invalid UTF-8 and NUL
-  become U+FFFD); pass a cancelable context or use `Spawn` for raw bytes there.
+  become U+FFFD). A cancelable context or `Spawn` gives raw bytes there, but
+  `Workload.Timeout` is then not enforced, so use a context deadline.
 - `Result.ExitCode` is `-1` when the workload timed out or was killed by a
   signal, except that Bubblewrap reports a signal as 128 plus its number.
 - Closing a PTY process's stdin sends the terminal EOF character, which the

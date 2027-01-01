@@ -224,7 +224,11 @@ type procState struct {
 	// recovered is set once a failed wait has had its one recovery attempt.
 	recovered bool
 
+	// failed is what the native wait reported for a process that had exited.
+	failed error
+
 	// The native calls that can fail while a tree is being torn down.
+	nativeFinish  func() int
 	nativeKill    func() int
 	nativeTryWait func() (exit int, running, timedOut bool, status int)
 
@@ -246,6 +250,10 @@ func newProcess(ctx context.Context, sb *ffi.Sandbox, limit timeLimit) *Process 
 		limit:         limit,
 		nativeKill:    sb.Kill,
 		nativeTryWait: sb.TryWait,
+		nativeFinish: func() int {
+			_, _, st := sb.Wait()
+			return st
+		},
 	}
 	g := &guard{s}
 	p := &Process{s: s, g: g}
@@ -505,6 +513,9 @@ func (p *procState) tryWaitLocked() (res *Result, done bool, err error) {
 		cp := *p.done
 		return &cp, true, nil
 	}
+	if p.failed != nil {
+		return nil, false, p.failed
+	}
 	if p.closed {
 		return nil, false, errClosed
 	}
@@ -517,6 +528,14 @@ func (p *procState) tryWaitLocked() (res *Result, done bool, err error) {
 			return nil, false, &Error{Code: Code(st), Message: "wait failed"}
 		}
 		exit, running, timedOut = -1, false, true
+	} else if !running {
+		// A poll only observes the exit. The native wait returns at once now,
+		// and it tears the backend down and reports what went wrong around the
+		// run, which the warnings read afterwards include.
+		if st := p.nativeFinish(); st != 0 {
+			p.failed = &Error{Code: Code(st), Message: "wait failed"}
+			return nil, false, p.failed
+		}
 	}
 	if running {
 		return nil, false, nil
