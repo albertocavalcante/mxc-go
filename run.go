@@ -234,7 +234,8 @@ func newProcess(ctx context.Context, sb *ffi.Sandbox, timeout time.Duration) *Pr
 }
 
 // watch kills the process when ctx is canceled, like exec.CommandContext, and
-// enforces the request timeout. It returns once Close is called.
+// polls it once the request timeout has passed. It returns after Close or a
+// cancellation.
 func (p *procState) watch(ctx context.Context, timeout time.Duration) {
 	var deadline <-chan time.Time
 	if timeout > 0 {
@@ -255,7 +256,10 @@ func (p *procState) watch(ctx context.Context, timeout time.Duration) {
 		// The native layer checks the deadline only when polled, and no one
 		// else may be polling: the caller can be blocked reading a stream.
 		if _, done, err := p.tryWait(); done || err != nil {
-			return
+			// Keep watching ctx: processes the root left behind, or a tree
+			// the native layer failed to stop, still have to be killed.
+			deadline = nil
+			continue
 		}
 		retry = min(max(2*retry, time.Millisecond), 25*time.Millisecond)
 		deadline = time.After(retry)

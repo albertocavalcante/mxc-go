@@ -8,8 +8,9 @@ commit it was tested against.
 
 ## Unreleased
 
-- Fixed: `Workload.Timeout` now applies to a spawned process while nothing is
-  waiting on it, so a blocked stream read ends at the deadline.
+- Fixed: on Seatbelt and Bubblewrap, `Workload.Timeout` now applies to a
+  spawned process while nothing is waiting on it, so reading its output no
+  longer outlasts a workload that runs past the deadline.
 - Fixed: `Close` ends the context watcher, so runs with a long-lived context no
   longer leak a goroutine each.
 - Fixed: a dropped `Process` is also reclaimed when its context can be canceled,

@@ -67,3 +67,26 @@ func TestRequestTimeout(t *testing.T) {
 		}
 	}
 }
+
+// The deadline passing must not stop cancellation from working: a child left
+// behind by an exited root still holds the pipe, and only a kill ends it.
+func TestCancelAfterDeadlineEndsRead(t *testing.T) {
+	needSandbox(t)
+	req := sh("sleep 6 & exit 0")
+	req.Process.Timeout = 500 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p, err := Spawn(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Close() }()
+
+	start := time.Now()
+	stop := time.AfterFunc(1500*time.Millisecond, cancel)
+	defer stop.Stop()
+	_, _ = io.ReadAll(p.Stdout())
+	if d := time.Since(start); d > 4*time.Second {
+		t.Fatalf("read ended after %v, want the cancel at 1.5s", d)
+	}
+}
