@@ -214,6 +214,8 @@ type procState struct {
 	closed bool
 	stop   chan struct{} // closed by Close; releases the context watcher
 	limit  timeLimit
+	// recovered is set once a failed wait has had its one recovery attempt.
+	recovered bool
 
 	// The native calls that can fail while a tree is being torn down.
 	nativeKill    func() int
@@ -258,7 +260,7 @@ func newProcess(ctx context.Context, sb *ffi.Sandbox, limit timeLimit) *Process 
 		go func() { _ = g.s.close() }()
 	})
 	if ctx.Done() != nil || limit.timeout > 0 {
-		go s.watch(ctx)
+		go s.watch(ctx, limit)
 	}
 	return p
 }
@@ -266,10 +268,10 @@ func newProcess(ctx context.Context, sb *ffi.Sandbox, limit timeLimit) *Process 
 // watch kills the process when ctx is canceled, like exec.CommandContext, and
 // polls it once the request timeout has passed. It returns after Close or a
 // cancellation.
-func (p *procState) watch(ctx context.Context) {
+func (p *procState) watch(ctx context.Context, limit timeLimit) {
 	var deadline <-chan time.Time
-	if p.limit.timeout > 0 {
-		t := time.NewTimer(time.Until(p.limit.started.Add(p.limit.timeout)))
+	if limit.timeout > 0 {
+		t := time.NewTimer(time.Until(limit.started.Add(limit.timeout)))
 		defer t.Stop()
 		deadline = t.C
 	}
@@ -439,6 +441,26 @@ func (p *procState) killLocked() int {
 
 var errClosed = errors.New("mxc: process is closed")
 
+// tearDownLocked kills the tree until the root is gone, for as long as
+// killLocked would retry. A kill that succeeds only says the signal was
+// accepted. It runs at most once. p.mu must be held.
+func (p *procState) tearDownLocked() bool {
+	if p.recovered {
+		return false
+	}
+	p.recovered = true
+	pid := p.sb.ID()
+	for attempt := range killAttempts {
+		if attempt > 0 {
+			time.Sleep(time.Millisecond << (attempt - 1))
+		}
+		if p.nativeKill() == 0 && rootGone(pid) {
+			return true
+		}
+	}
+	return false
+}
+
 // tryWait polls once. done reports whether the process has exited.
 func (p *procState) tryWait() (res *Result, done bool, err error) {
 	p.mu.Lock()
@@ -453,9 +475,9 @@ func (p *procState) tryWait() (res *Result, done bool, err error) {
 	exit, running, timedOut, st := p.nativeTryWait()
 	if st != 0 {
 		// The native layer gives up for good if its own teardown of a timed
-		// out tree fails once. If the tree can be killed after all, the
+		// out tree fails once. If the tree can be torn down after all, the
 		// outcome is still a timeout.
-		if Code(st) != CodeBackendError || !p.limit.expired() || p.killLocked() != 0 {
+		if Code(st) != CodeBackendError || !p.limit.expired() || !p.tearDownLocked() {
 			return nil, false, &Error{Code: Code(st), Message: "wait failed"}
 		}
 		exit, running, timedOut = -1, false, true
