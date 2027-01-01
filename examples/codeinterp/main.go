@@ -24,6 +24,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	mxc "github.com/albertocavalcante/mxc-go"
@@ -111,8 +112,11 @@ func newHandler(cfg *config) http.Handler {
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
+		var mu sync.Mutex // stdout and stderr events arrive concurrently
 		event := func(name string, v any) {
 			b, _ := json.Marshal(v)
+			mu.Lock()
+			defer mu.Unlock()
 			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, b)
 			fl.Flush()
 		}
