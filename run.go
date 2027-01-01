@@ -143,19 +143,38 @@ func SpawnPTY(ctx context.Context, req Request, opts ...Option) (*Process, error
 		return nil, err
 	}
 	o := apply(opts)
+	limit := startLimit(js)
 	sb, st, d := ffi.SpawnPTY(js, o.experimental, o.rows, o.cols)
 	if sb == nil {
 		return nil, newError(st, d)
 	}
-	return newProcess(ctx, sb, requestTimeout(js)), nil
+	return newProcess(ctx, sb, limit), nil
 }
 
 func spawnJSON(ctx context.Context, js string, o options) (*Process, error) {
+	limit := startLimit(js)
 	sb, st, d := ffi.Spawn(js, o.experimental)
 	if sb == nil {
 		return nil, newError(st, d)
 	}
-	return newProcess(ctx, sb, requestTimeout(js)), nil
+	return newProcess(ctx, sb, limit), nil
+}
+
+// timeLimit is a request's timeout and the moment it started to count. The zero
+// timeout means none.
+type timeLimit struct {
+	started time.Time
+	timeout time.Duration
+}
+
+// startLimit must be called before the native spawn, so that the limit never
+// expires later than the native one.
+func startLimit(js string) timeLimit {
+	return timeLimit{time.Now(), requestTimeout(js)}
+}
+
+func (l timeLimit) expired() bool {
+	return l.timeout > 0 && time.Since(l.started) >= l.timeout
 }
 
 // requestTimeout reads process.timeout, in milliseconds, from a request the
@@ -194,6 +213,11 @@ type procState struct {
 	done   *Result // set once the exit has been observed
 	closed bool
 	stop   chan struct{} // closed by Close; releases the context watcher
+	limit  timeLimit
+
+	// The native calls that can fail while a tree is being torn down.
+	nativeKill    func() int
+	nativeTryWait func() (exit int, running, timedOut bool, status int)
 
 	stdin  *stdinPipe
 	stdout *readPipe
@@ -206,8 +230,14 @@ type procState struct {
 // cycle (Process to stream and back) is not guaranteed to run.
 type guard struct{ s *procState }
 
-func newProcess(ctx context.Context, sb *ffi.Sandbox, timeout time.Duration) *Process {
-	s := &procState{sb: sb, stop: make(chan struct{})}
+func newProcess(ctx context.Context, sb *ffi.Sandbox, limit timeLimit) *Process {
+	s := &procState{
+		sb:            sb,
+		stop:          make(chan struct{}),
+		limit:         limit,
+		nativeKill:    sb.Kill,
+		nativeTryWait: sb.TryWait,
+	}
 	g := &guard{s}
 	p := &Process{s: s, g: g}
 	if w := sb.TakeStdin(); w != nil {
@@ -227,8 +257,8 @@ func newProcess(ctx context.Context, sb *ffi.Sandbox, timeout time.Duration) *Pr
 	runtime.SetFinalizer(g, func(g *guard) {
 		go func() { _ = g.s.close() }()
 	})
-	if ctx.Done() != nil || timeout > 0 {
-		go s.watch(ctx, timeout)
+	if ctx.Done() != nil || limit.timeout > 0 {
+		go s.watch(ctx)
 	}
 	return p
 }
@@ -236,10 +266,10 @@ func newProcess(ctx context.Context, sb *ffi.Sandbox, timeout time.Duration) *Pr
 // watch kills the process when ctx is canceled, like exec.CommandContext, and
 // polls it once the request timeout has passed. It returns after Close or a
 // cancellation.
-func (p *procState) watch(ctx context.Context, timeout time.Duration) {
+func (p *procState) watch(ctx context.Context) {
 	var deadline <-chan time.Time
-	if timeout > 0 {
-		t := time.NewTimer(timeout)
+	if p.limit.timeout > 0 {
+		t := time.NewTimer(time.Until(p.limit.started.Add(p.limit.timeout)))
 		defer t.Stop()
 		deadline = t.C
 	}
@@ -386,10 +416,25 @@ func (p *procState) kill() error {
 	if p.closed {
 		return errClosed
 	}
-	if st := p.sb.Kill(); st != 0 {
+	if st := p.killLocked(); st != 0 {
 		return &Error{Code: Code(st), Message: "kill failed"}
 	}
 	return nil
+}
+
+// killAttempts bounds the retries of a failed kill; the waits add up to 63ms.
+const killAttempts = 7
+
+// killLocked terminates the tree and returns the native status. Seatbelt can
+// report a failure while the root is still exiting from the same kill, so a
+// failed attempt is repeated before it is believed. p.mu must be held.
+func (p *procState) killLocked() int {
+	st := p.nativeKill()
+	for attempt := 1; st != 0 && attempt < killAttempts; attempt++ {
+		time.Sleep(time.Millisecond << (attempt - 1))
+		st = p.nativeKill()
+	}
+	return st
 }
 
 var errClosed = errors.New("mxc: process is closed")
@@ -405,9 +450,15 @@ func (p *procState) tryWait() (res *Result, done bool, err error) {
 	if p.closed {
 		return nil, false, errClosed
 	}
-	exit, running, timedOut, st := p.sb.TryWait()
+	exit, running, timedOut, st := p.nativeTryWait()
 	if st != 0 {
-		return nil, false, &Error{Code: Code(st), Message: "wait failed"}
+		// The native layer gives up for good if its own teardown of a timed
+		// out tree fails once. If the tree can be killed after all, the
+		// outcome is still a timeout.
+		if Code(st) != CodeBackendError || !p.limit.expired() || p.killLocked() != 0 {
+			return nil, false, &Error{Code: Code(st), Message: "wait failed"}
+		}
+		exit, running, timedOut = -1, false, true
 	}
 	if running {
 		return nil, false, nil
@@ -572,7 +623,7 @@ func (p *procState) close() error {
 	// readers with no native closer) so closeStreams cannot hang behind them.
 	p.mu.Lock()
 	if !p.closed {
-		_ = p.sb.Kill()
+		_ = p.killLocked()
 	}
 	p.mu.Unlock()
 	p.closeStreams()

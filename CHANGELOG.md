@@ -8,6 +8,9 @@ commit it was tested against.
 
 ## Unreleased
 
+- Fixed: on macOS, waiting on a spawned process that timed out no longer fails
+  now and then with `backend_error: wait failed`, and `Kill` no longer reports
+  a failure for a tree that is already exiting.
 - Fixed: on Seatbelt and Bubblewrap, `Workload.Timeout` now applies to a
   spawned process while nothing is waiting on it, so reading its output no
   longer outlasts a workload that runs past the deadline.
