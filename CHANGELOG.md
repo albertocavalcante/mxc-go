@@ -8,6 +8,9 @@ commit it was tested against.
 
 ## Unreleased
 
+- Fixed: `Exec` honors cancellation once the process has started.
+- Fixed: when a context is what killed a process, `Wait`, `Output` and `Run`
+  return that context's error, instead of sometimes returning exit code -1.
 - Fixed: on macOS, waiting on a spawned process that timed out no longer fails
   now and then with `backend_error: wait failed`, and `Kill` no longer reports
   a failure for a tree that is already exiting.
