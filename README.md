@@ -39,7 +39,8 @@ fmt.Printf("exit=%d stdout=%q\n", res.ExitCode, res.Stdout)
   `Stop`, `Deprovision`, `Validate` (WSLC and IsolationSession; Windows hosts).
 - Backend discovery, telemetry consent (including the `RequestConsent` prompt
   flow with a panic-safe callback), and structured errors.
-- A forgotten `Close` is not fatal: a finalizer reclaims the process.
+- A forgotten `Close` is not fatal: a finalizer reclaims the process once
+  neither it nor its streams are referenced.
 - Concurrency-safe: native calls on a process handle are serialized, and
   `Wait`/`Output` follow MXC's rule of polling and killing from one call.
 

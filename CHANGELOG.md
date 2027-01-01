@@ -8,6 +8,13 @@ commit it was tested against.
 
 ## Unreleased
 
+- Fixed: `Close` ends the context watcher, so runs with a long-lived context no
+  longer leak a goroutine each.
+- Fixed: a dropped `Process` is also reclaimed when its context can be canceled,
+  and is no longer killed while one of its streams is still in use.
+  A workload whose `Process` and streams are all dropped is therefore killed at
+  the next collection, not when its context ends.
+
 - Examples: `sandbox-run` CLI and `codeinterp` service with a hostile test suite and a smoke script.
 
 - Telemetry consent flow: `TelemetryNeedsConsentPrompt` and `RequestConsent` with a
