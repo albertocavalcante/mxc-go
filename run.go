@@ -111,6 +111,8 @@ func RunJSON(ctx context.Context, requestJSON string, opts ...Option) (*Result, 
 }
 
 // Spawn starts the workload and returns a live process with piped stdio.
+// Keep the Process or one of its streams referenced while the workload should
+// run: once none is, its tree is killed even if ctx is still open.
 func Spawn(ctx context.Context, req Request, opts ...Option) (*Process, error) {
 	js, err := req.JSON()
 	if err != nil {
