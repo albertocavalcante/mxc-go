@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	mxc "github.com/albertocavalcante/mxc-go"
 )
@@ -203,17 +204,28 @@ func (c *config) execute(ctx context.Context, rq runRequest, onChunk func(stream
 	pump := func(stream string, r io.Reader, dst *capped) {
 		defer wg.Done()
 		buf := make([]byte, 8<<10)
+		// The start of a character that a read cut in two. It is held back so
+		// that every chunk holds whole characters.
+		var held []byte
 		for {
 			n, err := r.Read(buf)
 			if n > 0 {
 				if kept := dst.add(buf[:n], c.outputLimit); kept > 0 && onChunk != nil {
-					onChunk(stream, buf[:kept])
+					held = append(held, buf[:kept]...)
+					whole := len(held) - unfinishedRune(held)
+					if whole > 0 {
+						onChunk(stream, held[:whole])
+					}
+					held = held[:copy(held, held[whole:])]
 				}
 				if dst.truncated {
 					_ = p.Kill() // a flood is a policy violation: stop the producer
 				}
 			}
 			if err != nil {
+				if len(held) > 0 { // the output itself ends inside a character
+					onChunk(stream, held)
+				}
 				return
 			}
 		}
@@ -241,6 +253,20 @@ func (c *config) execute(ctx context.Context, rq runRequest, onChunk func(stream
 		Truncated:  out.truncated || errb.truncated,
 		DurationMS: time.Since(start).Milliseconds(),
 	}, nil
+}
+
+// unfinishedRune returns how many bytes at the end of b begin a UTF-8 character
+// without completing it. Invalid bytes are not held back.
+func unfinishedRune(b []byte) int {
+	for n := 1; n < utf8.UTFMax && n <= len(b); n++ {
+		if tail := b[len(b)-n:]; utf8.RuneStart(tail[0]) {
+			if utf8.FullRune(tail) {
+				return 0
+			}
+			return n
+		}
+	}
+	return 0
 }
 
 // capped accumulates at most limit bytes and remembers if it dropped any.

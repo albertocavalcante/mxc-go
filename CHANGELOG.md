@@ -8,6 +8,8 @@ commit it was tested against.
 
 ## Unreleased
 
+- Fixed: the `codeinterp` example's streamed output no longer breaks a character
+  that is split between two reads.
 - Fixed: a negative `Workload.Timeout` is an error instead of meaning no limit.
 - Fixed: `Exec` honors cancellation once the process has started.
 - Fixed: when a context is what killed a process, `Wait`, `Output` and `Run`
