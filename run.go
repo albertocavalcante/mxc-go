@@ -446,6 +446,7 @@ func (p *Process) Close() error {
 		return nil
 	}
 	p.closed = true
+	close(p.stop)
 	p.sb.Free()
 	return nil
 }
