@@ -147,7 +147,7 @@ func SpawnPTY(ctx context.Context, req Request, opts ...Option) (*Process, error
 	if sb == nil {
 		return nil, newError(st, d)
 	}
-	return newProcess(ctx, sb), nil
+	return newProcess(ctx, sb, requestTimeout(js)), nil
 }
 
 func spawnJSON(ctx context.Context, js string, o options) (*Process, error) {
@@ -155,7 +155,21 @@ func spawnJSON(ctx context.Context, js string, o options) (*Process, error) {
 	if sb == nil {
 		return nil, newError(st, d)
 	}
-	return newProcess(ctx, sb), nil
+	return newProcess(ctx, sb, requestTimeout(js)), nil
+}
+
+// requestTimeout reads process.timeout, in milliseconds, from a request the
+// native layer has accepted. 0 means none.
+func requestTimeout(js string) time.Duration {
+	var req struct {
+		Process struct {
+			Timeout uint32 `json:"timeout"`
+		} `json:"process"`
+	}
+	if err := json.Unmarshal([]byte(js), &req); err != nil {
+		return 0
+	}
+	return time.Duration(req.Process.Timeout) * time.Millisecond
 }
 
 // Process is a live sandboxed process. Methods are safe for concurrent use,
@@ -192,7 +206,7 @@ type procState struct {
 // cycle (Process to stream and back) is not guaranteed to run.
 type guard struct{ s *procState }
 
-func newProcess(ctx context.Context, sb *ffi.Sandbox) *Process {
+func newProcess(ctx context.Context, sb *ffi.Sandbox, timeout time.Duration) *Process {
 	s := &procState{sb: sb, stop: make(chan struct{})}
 	g := &guard{s}
 	p := &Process{s: s, g: g}
@@ -213,17 +227,39 @@ func newProcess(ctx context.Context, sb *ffi.Sandbox) *Process {
 	runtime.SetFinalizer(g, func(g *guard) {
 		go func() { _ = g.s.close() }()
 	})
-	// Like exec.CommandContext: canceling ctx kills the process.
-	if ctx.Done() != nil {
-		go func() {
-			select {
-			case <-ctx.Done():
-				_ = s.kill()
-			case <-s.stop:
-			}
-		}()
+	if ctx.Done() != nil || timeout > 0 {
+		go s.watch(ctx, timeout)
 	}
 	return p
+}
+
+// watch kills the process when ctx is canceled, like exec.CommandContext, and
+// enforces the request timeout. It returns once Close is called.
+func (p *procState) watch(ctx context.Context, timeout time.Duration) {
+	var deadline <-chan time.Time
+	if timeout > 0 {
+		t := time.NewTimer(timeout)
+		defer t.Stop()
+		deadline = t.C
+	}
+	var retry time.Duration
+	for {
+		select {
+		case <-ctx.Done():
+			_ = p.kill()
+			return
+		case <-p.stop:
+			return
+		case <-deadline:
+		}
+		// The native layer checks the deadline only when polled, and no one
+		// else may be polling: the caller can be blocked reading a stream.
+		if _, done, err := p.tryWait(); done || err != nil {
+			return
+		}
+		retry = min(max(2*retry, time.Millisecond), 25*time.Millisecond)
+		deadline = time.After(retry)
+	}
 }
 
 // guardedReader and guardedWriter keep the guard reachable for as long as the
