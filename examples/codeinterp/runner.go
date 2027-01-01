@@ -115,7 +115,9 @@ var (
 	errInvalid = errors.New("invalid request")
 )
 
-// execute runs one snippet. onChunk (optional) receives output as it arrives.
+// execute runs one snippet. onChunk (optional) receives output as it arrives. It
+// is called from one goroutine per stream, possibly at the same time, and never
+// after execute returns.
 func (c *config) execute(ctx context.Context, rq runRequest, onChunk func(stream string, b []byte)) (*runResult, error) {
 	interp, ok := c.interpreters[rq.Language]
 	if !ok {
@@ -221,13 +223,15 @@ func (c *config) execute(ctx context.Context, rq runRequest, onChunk func(stream
 	go pump("stderr", p.Stderr(), &errb)
 
 	res, err := p.Wait(ctx)
+	// The child has exited or the request was canceled, but a surviving
+	// descendant could hold the pipes open: Close kills the tree and unblocks the
+	// readers. Wait for them on every path, because onChunk writes to the
+	// caller's response, which is gone once execute returns.
+	_ = p.Close()
+	wg.Wait()
 	if err != nil {
 		return nil, err
 	}
-	// The child has exited, but a surviving descendant could hold the pipes
-	// open; Close kills the tree and unblocks the readers.
-	_ = p.Close()
-	wg.Wait()
 
 	return &runResult{
 		ExitCode:   res.ExitCode,
