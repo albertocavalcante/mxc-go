@@ -2,5 +2,7 @@
 
 package mxc
 
-// rootGone is only needed for Seatbelt. Elsewhere a failed wait stays failed.
+// Only Seatbelt needs the recovery. Elsewhere a failed wait stays failed.
+const canRecover = false
+
 func rootGone(uint32) bool { return false }

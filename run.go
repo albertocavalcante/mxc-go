@@ -441,24 +441,28 @@ func (p *procState) killLocked() int {
 
 var errClosed = errors.New("mxc: process is closed")
 
-// tearDownLocked kills the tree until the root is gone, for as long as
-// killLocked would retry. A kill that succeeds only says the signal was
-// accepted. It runs at most once. p.mu must be held.
+// recoveryWindow bounds the one attempt to finish a failed teardown. It is
+// only spent in full when the root does not exit.
+const recoveryWindow = time.Second
+
+// tearDownLocked kills the tree until the root is gone. A kill that succeeds
+// only says the signal was accepted. It runs at most once. p.mu must be held.
 func (p *procState) tearDownLocked() bool {
-	if p.recovered {
+	if !canRecover || p.recovered {
 		return false
 	}
 	p.recovered = true
 	pid := p.sb.ID()
-	for attempt := range killAttempts {
-		if attempt > 0 {
-			time.Sleep(time.Millisecond << (attempt - 1))
-		}
+	deadline := time.Now().Add(recoveryWindow)
+	for wait := time.Millisecond; ; wait = min(2*wait, 25*time.Millisecond) {
 		if p.nativeKill() == 0 && rootGone(pid) {
 			return true
 		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(wait)
 	}
-	return false
 }
 
 // tryWait polls once. done reports whether the process has exited.

@@ -47,6 +47,12 @@ func TestWaitFailureStaysWhenTreeSurvives(t *testing.T) {
 			})
 			expire(p)
 			wantBackendError(t, p)
+			// The attempt is spent: a later wait fails at once.
+			start := time.Now()
+			wantBackendError(t, p)
+			if d := time.Since(start); d > recoveryWindow/2 {
+				t.Fatalf("second wait took %v", d)
+			}
 		})
 	}
 }
