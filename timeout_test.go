@@ -2,8 +2,10 @@ package mxc
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -88,5 +90,14 @@ func TestCancelAfterDeadlineEndsRead(t *testing.T) {
 	_, _ = io.ReadAll(p.Stdout())
 	if d := time.Since(start); d > 4*time.Second {
 		t.Fatalf("read ended after %v, want the cancel at 1.5s", d)
+	}
+}
+
+func TestNegativeTimeoutIsRejected(t *testing.T) {
+	for _, d := range []time.Duration{-time.Nanosecond, -5 * time.Second} {
+		_, err := json.Marshal(Request{Process: Workload{CommandLine: "true", Timeout: d}})
+		if err == nil || !strings.Contains(err.Error(), "negative") {
+			t.Errorf("Timeout %v: got error %v, want one saying it is negative", d, err)
+		}
 	}
 }

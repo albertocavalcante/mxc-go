@@ -62,6 +62,7 @@ type Workload struct {
 	// InheritDefaultEnv layers Env on top of the backend's default environment.
 	InheritDefaultEnv bool
 	// Timeout kills the workload after this long (millisecond resolution). 0 = none.
+	// A negative value is an error.
 	Timeout time.Duration
 }
 
@@ -78,6 +79,9 @@ func (p Workload) MarshalJSON() ([]byte, error) {
 	}{CommandLine: p.CommandLine, Cwd: p.Cwd, InheritDefaultEnv: p.InheritDefaultEnv}
 	if p.Env != nil {
 		w.Env = &p.Env
+	}
+	if p.Timeout < 0 {
+		return nil, fmt.Errorf("mxc: workload timeout %v is negative", p.Timeout)
 	}
 	if p.Timeout > 0 {
 		ms := p.Timeout.Milliseconds()

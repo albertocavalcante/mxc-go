@@ -8,6 +8,7 @@ commit it was tested against.
 
 ## Unreleased
 
+- Fixed: a negative `Workload.Timeout` is an error instead of meaning no limit.
 - Fixed: `Exec` honors cancellation once the process has started.
 - Fixed: when a context is what killed a process, `Wait`, `Output` and `Run`
   return that context's error, instead of sometimes returning exit code -1.
